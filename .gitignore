@@ -1,0 +1,5 @@
+*.gif
+*.pth
+__pycache__
+*.npy
+*.png
