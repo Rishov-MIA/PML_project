@@ -233,6 +233,15 @@ model = smp.Unet(
     classes=1,  # Binary segmentation (background vs. structure)
 )
 
+# Load pretrained UNet model (ResNet encoder)
+net = smp.Unet(
+    encoder_name="resnet34",  # Use ResNet-34 as the encoder
+    encoder_weights="imagenet",  # Pretrained on ImageNet
+    in_channels=1,  # Since cine CMR images are grayscale
+    classes=1,  # Binary segmentation (background vs. structure)
+)
+
+
 # Freeze encoder weights
 for param in model.encoder.parameters():
     param.requires_grad = False
@@ -242,6 +251,7 @@ criterion = nn.BCEWithLogitsLoss()
 
 # Move model to GPU if available
 model.to(device)
+net.to(device)
 
 ## Cross attention 
 encoded_dim = 512   # as before
@@ -435,6 +445,59 @@ for epoch in range(start_epoch + 1, num_epochs):  # Continue from the next epoch
         print(f"Val   - BCE Loss: {avg_val_bce:.4f}, Dice Acc: {avg_val_dice:.4f}")
         torch.save(model.state_dict(), f"checkpoints/unet_decoder_only_{epoch}.pth")
 
+    if epoch % 1 == 0:
+        # Validation
+        latest_checkpoint, start_epoch = get_latest_checkpoint()
+        net.load_state_dict(torch.load(latest_checkpoint, map_location=device))
+        net.eval()
+        val_dice_acc = 0
+        val_bce_loss = 0
+        n_val_batches = 0
+
+        with torch.no_grad():
+            print(f"Epoch: {epoch}")
+            count = 0
+            for images, masks, ref_texts in tqdm(val_loader, desc="Validation"):
+                count += 1
+                images, masks = images.to(device), masks.to(device)
+                images = reshape_tensor(images)
+                masks = reshape_tensor(masks)
+
+                # Text encoding
+                embedded_text = embed_text_batch(ref_texts).to(device)
+                
+                # Forward through encoder
+                features = net.encoder(images)
+                
+                # Apply cross-attention
+                embedded_text = embedded_text.expand(features[-1].shape[0], -1, -1)
+                cross_feat = cross_attn(features[-1], embedded_text)
+                features[-1] = cross_feat
+                
+                # Forward through decoder and segmentation head
+                decoder_output = net.decoder(features)
+                outputs = net.segmentation_head(decoder_output)
+
+                bce_loss = criterion(outputs, masks)
+                if count % 40 == 0 or count % 41 == 0:
+                    save_prediction_vs_mask_gif(images, outputs, masks, save_path=f"visuals/val/sample_{count}_prediction_epoch_{epoch}.gif")
+                d_acc, d_loss = dice_loss(outputs, masks)
+
+                val_bce_loss += bce_loss.item()
+                val_dice_acc += d_acc.item()
+                n_val_batches += 1
+
+        # Log metrics
+        avg_train_bce = train_epoch_loss / len(train_loader)
+        avg_train_dice_loss = train_dice_epoch_loss / len(train_loader)
+        avg_train_dice_acc = train_dice_epoch_acc / len(train_loader)
+        avg_val_bce = val_bce_loss / n_val_batches
+        avg_val_dice = val_dice_acc / n_val_batches
+
+        print(f"Epoch after load [{epoch}/{num_epochs}]")
+        print(f"Train - BCE Loss: {avg_train_bce:.4f}, Dice Loss: {avg_train_dice_loss:.4f}, Dice Acc: {avg_train_dice_acc:.4f}")
+        print(f"Val   - BCE Loss: {avg_val_bce:.4f}, Dice Acc: {avg_val_dice:.4f}")
+        # torch.save(model.state_dict(), f"checkpoints/unet_decoder_only_{epoch}.pth")
 # Save final model
-torch.save(model.state_dict(), "checkpoints/unet_decoder_only_final.pth")
+# torch.save(model.state_dict(), "checkpoints/unet_decoder_only_final.pth")
 print("Training completed. Final model saved.")

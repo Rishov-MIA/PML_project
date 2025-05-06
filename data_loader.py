@@ -63,7 +63,7 @@ import numpy as np
 #         return voxal_video[:, 100: 120, :], filtered_mask[:, 100: 120, :], text_prompt
 
 class OASISDataset(Dataset):
-    def __init__(self, data_dir, split):
+    def __init__(self, data_dir, split, num_brain_parts):
         """
         Initialize the dataset by loading the .npy files from the specified directory and split.
         Only includes samples where text_prompt contains "Left-Cerebral-White-Matter".
@@ -85,20 +85,38 @@ class OASISDataset(Dataset):
         if len(npy_files) == 0:
             raise FileNotFoundError(f"No .npy files found in {split_dir}.")
         
-        # Load and filter the .npy files to keep only those with "Left-Cerebral-White-Matter"
+        # Map allowable brain‑part selections
+        part_map = {
+            2: ["Left-Cerebral-White-Matter", "Right-Cerebral-White-Matter"],
+            4: [
+                "Left-Cerebral-White-Matter",
+                "Right-Cerebral-White-Matter",
+                "Left-Thalamus",
+                "Right-Thalamus",
+            ],
+        }
+
+        brain_parts = part_map.get(num_brain_parts)
         self.data_files = []
+
         for file in npy_files:
             file_path = os.path.join(split_dir, file)
-            # self.data_files.append(file_path)
+
+            if brain_parts is None:
+                # No filtering — keep every file
+                self.data_files.append(file_path)
+                continue
+
+            # Otherwise, keep only those whose text_prompt mentions one of the target parts
             try:
-                # Load the data to check if it contains the target text prompt
                 data = np.load(file_path, allow_pickle=True).item()
-                if ("Left-Cerebral-White-Matter" in data['text_prompt']) or ("Right-Cerebral-White-Matter" in data['text_prompt']):
+                if any(part in data.get("text_prompt", "") for part in brain_parts):
                     self.data_files.append(file_path)
             except Exception as e:
-                print(f"Error loading file {file_path}: {e}")
-        
-        print(f"Found {len(self.data_files)} files with 'Left-Cerebral-White-Matter' in {split} split")
+                print(f"Skipping {file_path}: {e}")
+
+        print(f"Found {len(self.data_files)} files in '{split}' split")
+
 
     def __len__(self):
         """Return the total number of filtered .npy files in the split."""
@@ -133,4 +151,4 @@ class OASISDataset(Dataset):
         filtered_mask = (filtered_mask - filtered_mask.min()) / (filtered_mask.max() - filtered_mask.min() + 1e-8)  # Added small epsilon to avoid division by zero
 
         # Return the sliced tensors and text prompt
-        return voxal_video[:, 100:120, :], filtered_mask[:, 100:120, :], text_prompt
+        return voxal_video[:, 80:120, :], filtered_mask[:, 80:120, :], text_prompt

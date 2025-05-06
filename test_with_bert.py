@@ -278,7 +278,7 @@ def reshape_tensor(tensor):
     return tensor_reshaped
 
 # Function to find the latest checkpoint
-def get_latest_checkpoint(checkpoint_dir="checkpoints"):
+def get_latest_checkpoint(checkpoint_dir):
     # Make sure the checkpoints directory exists
     if not os.path.exists(checkpoint_dir):
         os.makedirs(checkpoint_dir)
@@ -312,7 +312,7 @@ def get_latest_checkpoint(checkpoint_dir="checkpoints"):
     return latest_file, latest_epoch
 
 # Find the latest checkpoint
-latest_checkpoint, start_epoch = get_latest_checkpoint()
+latest_checkpoint, start_epoch = get_latest_checkpoint("checkpoints-2")
 
 # Load the model weights if a checkpoint was found
 if latest_checkpoint:
@@ -329,8 +329,8 @@ os.makedirs("visuals/val", exist_ok=True)
 os.makedirs("checkpoints", exist_ok=True)
 
 # Only optimize decoder and segmentation head
-decoder_params = list(model.decoder.parameters()) + list(model.segmentation_head.parameters())
-optimizer = optim.Adam(decoder_params, lr=1e-4)
+# decoder_params = list(model.decoder.parameters()) + list(model.segmentation_head.parameters())
+# optimizer = optim.Adam(decoder_params, lr=1e-4)
 
 # Training loop
 # Validation
