@@ -23,41 +23,67 @@ class OASISDataset(Dataset):
         
         # Get all .npy files in the split directory
         npy_files = [f for f in os.listdir(split_dir) if f.endswith('.npy')]
-        
-        if len(npy_files) == 0:
-            raise FileNotFoundError(f"No .npy files found in {split_dir}.")
-        
-        # Map allowable brain‑part selections
-        part_map = {
-            2: ["Left-Cerebral-White-Matter", "Right-Cerebral-White-Matter"],
-            4: [
-                "Left-Cerebral-White-Matter",
-                "Right-Cerebral-White-Matter",
-                "Left-Thalamus",
-                "Right-Thalamus",
-            ],
-        }
-
-        brain_parts = part_map.get(num_brain_parts)
         self.data_files = []
-
         for file in npy_files:
             file_path = os.path.join(split_dir, file)
+            self.data_files.append(file_path)
 
-            if brain_parts is None:
-                # No filtering — keep every file
-                self.data_files.append(file_path)
-                continue
-
-            # Otherwise, keep only those whose text_prompt mentions one of the target parts
-            try:
-                data = np.load(file_path, allow_pickle=True).item()
-                if any(part in data.get("text_prompt", "") for part in brain_parts):
-                    self.data_files.append(file_path)
-            except Exception as e:
-                print(f"Skipping {file_path}: {e}")
 
         print(f"Found {len(self.data_files)} files in '{split}' split")
+
+    # def __init__(self, data_dir, split, num_brain_parts):
+    #     """
+    #     Initialize the dataset by loading the .npy files from the specified directory and split.
+    #     Only includes samples where text_prompt contains "Left-Cerebral-White-Matter".
+        
+    #     Args:
+    #         data_dir (str): Path to the main data directory (e.g., 'oasis-dataset').
+    #         split (str): The split name ('train', 'val', or 'test').
+    #     """
+    #     # Construct the path to the split directory (train, val, test)
+    #     split_dir = os.path.join(data_dir, split)
+        
+    #     # Check if the split directory exists
+    #     if not os.path.exists(split_dir):
+    #         raise FileNotFoundError(f"Directory {split_dir} not found.")
+        
+    #     # Get all .npy files in the split directory
+    #     npy_files = [f for f in os.listdir(split_dir) if f.endswith('.npy')]
+        
+    #     if len(npy_files) == 0:
+    #         raise FileNotFoundError(f"No .npy files found in {split_dir}.")
+        
+    #     # Map allowable brain‑part selections
+    #     part_map = {
+    #         2: ["Left-Cerebral-White-Matter", "Right-Cerebral-White-Matter"],
+    #         4: [
+    #             "Left-Cerebral-White-Matter",
+    #             "Right-Cerebral-White-Matter",
+    #             "Left-Thalamus",
+    #             "Right-Thalamus",
+    #         ],
+    #     }
+
+    #     brain_parts = part_map.get(num_brain_parts)
+    #     self.data_files = []
+
+    #     for file in npy_files:
+    #         file_path = os.path.join(split_dir, file)
+
+    #         if brain_parts is None:
+    #             # No filtering — keep every file
+    #             self.data_files.append(file_path)
+    #             continue
+
+    #         # Otherwise, keep only those whose text_prompt mentions one of the target parts
+    #         try:
+    #             data = np.load(file_path, allow_pickle=True).item()
+    #             if any(part in data.get("text_prompt", "") for part in brain_parts):
+    #                 self.data_files.append(file_path)
+    #         except Exception as e:
+    #             print(f"Skipping {file_path}: {e}")
+
+    #     print(f"Found {len(self.data_files)} files in '{split}' split")
 
 
     def __len__(self):
