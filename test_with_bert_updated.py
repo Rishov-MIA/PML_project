@@ -21,6 +21,16 @@ from transformers import AutoModel, AutoTokenizer
 from data_loader import OASISDataset
 
 
+def run_decoder(model, feats):
+    """Call the smp UNet decoder across smp versions (<0.5 takes *features, >=0.5 takes a list)."""
+    import inspect
+    params = inspect.signature(model.decoder.forward).parameters.values()
+    if any(p.kind is p.VAR_POSITIONAL for p in params):
+        return model.decoder(*feats)
+    return model.decoder(feats)
+
+
+
 # ───────────────────────────────  Utilities  ─────────────────────────────── #
 def dice_coeff_and_loss(
     pred, target, smooth=1e-6
@@ -406,7 +416,7 @@ def test_model(args):
 
             feats = model.encoder(imgs)
             feats[-1] = cross_attn(feats[-1], txt_emb.expand(feats[-1].shape[0], -1, -1))
-            logits = model.segmentation_head(model.decoder(feats))
+            logits = model.segmentation_head(run_decoder(model, feats))
             
             bce = criterion(logits, masks)
             dice_c, dice_l = dice_coeff_and_loss(logits, masks)
