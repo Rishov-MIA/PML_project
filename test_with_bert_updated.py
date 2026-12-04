@@ -334,7 +334,7 @@ def test_model(args):
     proj_dim = args.proj_dim
     
     # Set up directories
-    checkpoint_dir = f"checkpoints-{num_brain_parts}"
+    checkpoint_dir = os.path.join("checkpoints", f"checkpoint_{num_brain_parts}")
     results_dir = f"test_results-{num_brain_parts}"
     os.makedirs(results_dir, exist_ok=True)
     

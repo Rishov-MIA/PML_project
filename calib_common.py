@@ -18,6 +18,11 @@ SEQ_LEN, TEXT_DIM, FEAT_DIM, PROJ_DIM = 10, 768, 512, 128
 LEVELS = [0.50, 0.80, 0.90, 0.95]
 
 
+def ckpt_dir(n, suffix=""):
+    """checkpoints/checkpoint_{n}{suffix}, e.g. checkpoints/checkpoint_4 or checkpoints/checkpoint_4_ls."""
+    return os.path.join("checkpoints", f"checkpoint_{n}{suffix}")
+
+
 def device():
     return torch.device("cuda" if torch.cuda.is_available() else "cpu")
 

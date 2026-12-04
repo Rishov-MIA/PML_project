@@ -4,7 +4,7 @@ Retrains the baseline of finetune_with_bert_updated.py with one change: the BCE 
 y_s = (1 - alpha) * y + alpha / 2 during training. Everything else (frozen ImageNet ResNet34 encoder, frozen
 BioBERT, Adam, lr, weight decay, seed, Dice term, early stopping on the validation loss) is kept identical, and
 validation uses the hard targets so the stopping criterion is the same as the baseline's.
-Checkpoints use the baseline's format, in checkpoints-{n}-ls/ by default.
+Checkpoints use the baseline's format, in checkpoints/checkpoint_{n}_ls/ by default.
 
 python train_label_smoothing.py --num-brain-parts 4 --data-dir oasis-redefined --alpha 0.1
 """
@@ -18,7 +18,7 @@ from segmentation_models_pytorch import Unet
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from calib_common import BERT_NAME, FEAT_DIM, TEXT_DIM, TextEncoder
+from calib_common import BERT_NAME, FEAT_DIM, TEXT_DIM, TextEncoder, ckpt_dir
 from data_loader import OASISDataset
 from finetune_with_bert_updated import EarlyStopping, VisualGuidedCrossAttention, dice_coeff_and_loss, set_seed
 from test_with_bert_updated import reshape_tensor, run_decoder
@@ -29,7 +29,7 @@ def main():
     ap.add_argument("--num-brain-parts", type=int, default=4)
     ap.add_argument("--data-dir", default="oasis-redefined")
     ap.add_argument("--alpha", type=float, default=0.1, help="label-smoothing strength")
-    ap.add_argument("--checkpoint-dir", help="default: checkpoints-{n}-ls")
+    ap.add_argument("--checkpoint-dir", help="default: checkpoints/checkpoint_{n}_ls")
     ap.add_argument("--num-epochs", type=int, default=100)
     ap.add_argument("--lr", type=float, default=1e-5)
     ap.add_argument("--weight-decay", type=float, default=1e-5)
@@ -37,7 +37,7 @@ def main():
     ap.add_argument("--proj-dim", type=int, default=128)
     ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args(); n = args.num_brain_parts
-    ckpt_dir = args.checkpoint_dir or f"checkpoints-{n}-ls"
+    ckpt_dir = args.checkpoint_dir or ckpt_dir(n, "_ls")
     os.makedirs(ckpt_dir, exist_ok=True)
     log_file = open(os.path.join(ckpt_dir, "log.txt"), "a", encoding="utf-8")
 

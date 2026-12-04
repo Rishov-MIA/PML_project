@@ -1,29 +1,29 @@
 """Remaining work 2a - Temperature scaling (post-hoc).
 
 Fits one scalar T > 0 that minimises the voxel-wise binary NLL of sigmoid(z / T) on the validation split
-(each validation volume under its own prompt, all voxels). Writes checkpoints-{n}/temperature.json, which
+(each validation volume under its own prompt, all voxels). Writes checkpoints/checkpoint_{n}/temperature.json, which
 left_right_confusion.py and compare_calibration.py read with --temperature-file.
 
 python temperature_scaling.py --num-brain-parts 4 --data-dir oasis-redefined
 """
-import argparse, json, math
+import argparse, json, math, os
 
 import torch
 import torch.nn.functional as F
 from scipy.optimize import minimize_scalar
 
-from calib_common import TextEncoder, device, load_model, logits_for_prompts, subjects
+from calib_common import TextEncoder, ckpt_dir, device, load_model, logits_for_prompts, subjects
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--num-brain-parts", type=int, required=True)
     ap.add_argument("--data-dir", required=True)
-    ap.add_argument("--checkpoint", help="default: checkpoints-{n}/best_model.pth")
-    ap.add_argument("--out", help="default: checkpoints-{n}/temperature.json")
+    ap.add_argument("--checkpoint", help="default: checkpoints/checkpoint_{n}/best_model.pth")
+    ap.add_argument("--out", help="default: checkpoints/checkpoint_{n}/temperature.json")
     args = ap.parse_args(); n = args.num_brain_parts
     dev = device()
-    ckpt = args.checkpoint or f"checkpoints-{n}/best_model.pth"
+    ckpt = args.checkpoint or os.path.join(ckpt_dir(n), "best_model.pth")
     model, attn = load_model(ckpt, dev)
     text = TextEncoder(dev)
 
@@ -51,7 +51,7 @@ def main():
            "val_voxels": z.numel()}
     if abs(res.x - math.log(0.05)) < 1e-3 or abs(res.x - math.log(20.0)) < 1e-3:
         print("WARNING: optimum is at the search bound; widen the bounds.")
-    path = args.out or f"checkpoints-{n}/temperature.json"
+    path = args.out or os.path.join(ckpt_dir(n), "temperature.json")
     with open(path, "w") as f:
         json.dump(out, f, indent=2)
     print(json.dumps(out, indent=2)); print(f"Saved to {path}")

@@ -12,7 +12,7 @@ import argparse, os
 
 import pandas as pd
 
-from calib_common import (LEVELS, TextEncoder, bayes_boot, device, load_model, load_temperature, logits_for_prompts,
+from calib_common import (LEVELS, TextEncoder, bayes_boot, ckpt_dir, device, load_model, load_temperature, logits_for_prompts,
                           subjects, volume_record)
 from left_right_confusion import summarize as summarize_confusion
 
@@ -32,13 +32,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--num-brain-parts", type=int, default=4)
     ap.add_argument("--data-dir", default="oasis-redefined")
-    ap.add_argument("--baseline-ckpt", help="default: checkpoints-{n}/best_model.pth")
-    ap.add_argument("--temperature-file", help="default: checkpoints-{n}/temperature.json")
-    ap.add_argument("--ls-ckpt", help="default: checkpoints-{n}-ls/best_model.pth")
+    ap.add_argument("--baseline-ckpt", help="default: checkpoints/checkpoint_{n}/best_model.pth")
+    ap.add_argument("--temperature-file", help="default: checkpoints/checkpoint_{n}/temperature.json")
+    ap.add_argument("--ls-ckpt", help="default: checkpoints/checkpoint_{n}_ls/best_model.pth")
     args = ap.parse_args(); n = args.num_brain_parts
-    base = args.baseline_ckpt or f"checkpoints-{n}/best_model.pth"
-    tfile = args.temperature_file or f"checkpoints-{n}/temperature.json"
-    ls = args.ls_ckpt or f"checkpoints-{n}-ls/best_model.pth"
+    base = args.baseline_ckpt or os.path.join(ckpt_dir(n), "best_model.pth")
+    tfile = args.temperature_file or os.path.join(ckpt_dir(n), "temperature.json")
+    ls = args.ls_ckpt or os.path.join(ckpt_dir(n, "_ls"), "best_model.pth")
 
     # method -> (checkpoint, temperature); TS reuses the baseline's logits
     methods = {"uncalibrated": (base, 1.0)}

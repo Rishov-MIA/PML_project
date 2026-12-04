@@ -28,7 +28,7 @@ dev = torch.device("cuda"); name = "dmis-lab/biobert-base-cased-v1.1"
 tok = AutoTokenizer.from_pretrained(name); bert = AutoModel.from_pretrained(name).to(dev).eval()
 model = Unet("resnet34", encoder_weights=None, in_channels=1, classes=1).to(dev)
 attn = VisualGuidedCrossAttention(512, 768, 128).to(dev)
-ck = torch.load(f"checkpoints-{n}/best_model.pth", map_location=dev)
+ck = torch.load(f"checkpoints/checkpoint_{n}/best_model.pth", map_location=dev)
 model.load_state_dict(ck["model"]); attn.load_state_dict(ck["cross_attn"]); model.eval(); attn.eval()
 
 recs = []

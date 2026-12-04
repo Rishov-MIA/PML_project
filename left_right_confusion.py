@@ -16,7 +16,7 @@ import argparse, os
 
 import pandas as pd, torch
 
-from calib_common import (TextEncoder, bayes_boot, device, load_model, load_temperature, logits_for_prompts,
+from calib_common import (TextEncoder, bayes_boot, ckpt_dir, device, load_model, load_temperature, logits_for_prompts,
                           mirror, subjects, volume_record)
 
 
@@ -35,12 +35,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--num-brain-parts", type=int, required=True)
     ap.add_argument("--data-dir", required=True)
-    ap.add_argument("--checkpoint", help="default: checkpoints-{n}/best_model.pth")
+    ap.add_argument("--checkpoint", help="default: checkpoints/checkpoint_{n}/best_model.pth")
     ap.add_argument("--temperature-file", help="optional temperature.json from temperature_scaling.py")
     ap.add_argument("--method", default="uncalibrated", help="label used in the output")
     args = ap.parse_args(); n = args.num_brain_parts
     dev = device()
-    model, attn = load_model(args.checkpoint or f"checkpoints-{n}/best_model.pth", dev)
+    model, attn = load_model(args.checkpoint or os.path.join(ckpt_dir(n), "best_model.pth"), dev)
     T = load_temperature(args.temperature_file)
     text = TextEncoder(dev)
 
