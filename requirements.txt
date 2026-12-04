@@ -1,0 +1,31 @@
+# Install PyTorch first (CUDA 11.8 build, for the standard GPUs: A100 / A6000 / A40 / RTX 3090 / RTX 2080;
+# it does not run on the Blackwell B200 / RTX PRO 6000, so request a specific GPU type in Slurm):
+#   pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu118
+# then:
+#   pip install -r requirements.txt
+#
+# PyTorch >= 2.6 is required: BioBERT ships only pytorch_model.bin, and transformers refuses to load .bin
+# weights with older PyTorch.
+
+# model and text encoder
+segmentation-models-pytorch==0.5.0
+transformers==4.51.3
+huggingface-hub>=0.24,<1.0
+timm>=0.9
+safetensors
+
+# numerics, results, plots
+numpy==1.26.4
+scipy==1.13.1
+pandas==2.2.3
+matplotlib==3.9.4
+imageio==2.36.1
+tqdm
+
+# Optional: only the older scripts need these (3DUNet*.py, swinUnet.py, finetune.py, finetune_new.py,
+# finetune_with_bert.py, test_with_bert.py, misc.py, datasets_natops.py). Uncomment to install.
+# monai==1.4.0
+# opencv-python-headless==4.10.0.84
+# gensim==4.3.3
+# flow_vis
+# requests
