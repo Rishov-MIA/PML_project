@@ -46,18 +46,22 @@ def set_seed(seed: int = 0) -> None:
 def dice_coeff_and_loss(
     pred, target, smooth=1e-6
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Return *(dice_coeff, dice_loss)* for binary masks."""
-    pred = (torch.sigmoid(pred) > 0.5).float()
-    
-    # Make tensors contiguous and flatten them
-    pred = pred.contiguous().reshape(-1)
+    """Return *(dice_coeff, dice_loss)* for binary masks.
+
+    dice_coeff is the thresholded (hard) Dice, used as the metric. dice_loss is the soft Dice on sigmoid
+    probabilities, so it is differentiable and actually trains the model (the earlier 1 - hard Dice had no gradient).
+    """
+    prob = torch.sigmoid(pred).contiguous().reshape(-1)
     target = target.contiguous().reshape(-1)
-    
-    # Calculate intersection and union
-    intersection = (pred * target).sum()
-    dice = (2. * intersection + smooth) / (pred.sum() + target.sum() + smooth)
-    
-    return dice, 1 - dice  # Return Dice Coefficient and Dice Loss
+
+    # Hard Dice coefficient (metric)
+    hard = (prob > 0.5).float()
+    dice = (2. * (hard * target).sum() + smooth) / (hard.sum() + target.sum() + smooth)
+
+    # Soft Dice loss (differentiable); smoothing 1 keeps it stable on near-empty masks
+    soft_dice = (2. * (prob * target).sum() + 1.) / (prob.sum() + target.sum() + 1.)
+
+    return dice, 1 - soft_dice  # Return Dice Coefficient and Dice Loss
 
 
 def reshape_tensor(t: torch.Tensor) -> torch.Tensor:

@@ -1,0 +1,275 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+%                  File: OPTICAmeetings.tex           %
+%                  Date: 31 July 2023                 %
+%                                                     %
+%     For preparing LaTeX manuscripts for submission  %
+%     submission to Optica meetings and conferences   %
+%                                                     %
+%         (c) 2018-2022 Optica Publishing Group       %
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\documentclass[letterpaper,10pt]{article}
+%% if A4 paper needed, change letterpaper to A4
+\usepackage{multirow}
+
+\usepackage{opticameet3} %% use version 3 for proper copyright statement
+\usepackage{subcaption}
+\usepackage{caption}
+\usepackage{booktabs}
+\usepackage{adjustbox}
+%% provide authormark
+\newcommand\authormark[1]{\textsuperscript{#1}}
+
+%% standard packages and arguments should be modified as needed
+\usepackage{amsmath,amssymb}
+\usepackage[colorlinks=true,bookmarks=false,citecolor=blue,urlcolor=blue]{hyperref} %pdflatex
+\usepackage{eucal}
+\pagestyle{plain}
+
+\begin{document}
+
+\title{Benchmarking Calibration of Text-Prompted Segmentation}
+
+\author{Rishov Paul (vst2hb)\authormark{1}, Swakshar Deb (swd9tc)\authormark{2} and Abir Hasan (guf3kk)\authormark{2}}
+% TODO: check Abir's department
+
+\address{\authormark{1}Department of Computer Science, University of Virginia\\
+\authormark{2}Department of Electrical and Computer Engineering, University of Virginia\\}
+
+%% Do not add a copyright statement. Optica will add it.
+
+\begin{abstract}
+Brain structures come in mirror pairs whose text prompts differ by one word, which makes the calibration of text-prompted segmentation both important and difficult. We benchmark post-hoc and training-time calibration methods on a BioBERT-conditioned 2D UNet for OASIS brain MRI, using structure-restricted randomized prediction-set coverage, ECE and the Brier score with Bayesian-bootstrap intervals. Our initial model confused the left and right thalamus; laterality-aware conditioning and a differentiable Dice loss fix this (mean Dice 0.805 on four structures, 0.947 on two). The resulting models are overconfident ($T = 1.28$--$1.80$). Temperature scaling halves ECE without changing any mask, per-structure temperatures help when structures differ, and label smoothing does not improve calibration.
+\end{abstract}
+
+%% =====================================================================
+\section{Introduction}
+Precise segmentation of anatomical structures in volumetric medical images underpins computer-assisted diagnosis, radiotherapy planning and longitudinal disease monitoring \cite{lin2021deep,toubal2020volumetric,sauer2022longitudinal}. Conventional approaches, whether volumetric 3D CNNs \cite{ji20123d} or slice-wise 2D networks \cite{muller2024medical,zhang2021slice}, use only visual signals. Vision--language pretraining \cite{radford2021learning,li2023blip} has inspired text-conditioned segmentation of video \cite{cuttano2024samwise,rangel2010sam} and of medical images \cite{wu2022,zhao2023sat,zhu2026,rokuss2026}, % TODO: check that these are the intended text-prompted models
+which lets a clinician ask for a structure by name (``segment the right thalamus'').
+
+Many brain structures come in mirror pairs whose names differ by one word, and BERT-style text encoders map such prompts to very similar embeddings. A text-prompted model can then segment the wrong structure while assigning its voxels high foreground probability. A clinician working interactively needs probabilities that reflect how likely each voxel is to be correct. \textit{We ask how well existing calibration methods reduce voxel-wise calibration error in text-prompted segmentation, especially for mirror structures.}
+
+\textbf{Contributions.} (i) A calibration benchmark for a text-prompted slice-wise segmentation model on OASIS brain MRI that combines structure-restricted randomized prediction-set coverage, ECE and the Brier score with Bayesian-bootstrap intervals, together with left--right confusion measures. (ii) A comparison of global and per-structure temperature scaling, label smoothing, and label smoothing followed by temperature scaling, on a two- and a four-structure model, with reliability and per-structure analyses that locate the remaining miscalibration. (iii) A laterality-aware conditioning module that removes the left--right confusion of bottleneck-only text conditioning, which calibration methods cannot repair.
+
+%% =====================================================================
+\section{Related Work}
+Medical image segmentation networks are poorly calibrated: their voxel probabilities are typically overconfident, and Dice-based losses aggravate this \cite{mehrtash2020confidence}. Remedies either retrain the model with calibration-aware losses \cite{yeung2023calibrating,murugesan2025}, including label smoothing \cite{szegedy2016rethinking}, or fit a post-hoc correction on held-out data, such as temperature scaling \cite{guo2017calibration} and its spatially varying variants \cite{ding2021local,khan2025}. Text-guided segmentation has been explored with domain-specific text embeddings in SAM (TK-SAM \cite{kim2024text}), text-guided diffusion models \cite{zhang2024diffboost,dong2024diffusion,feng2024enhancing} whose iterative denoising \cite{ho2020denoising} makes inference slow, and fusion of large language and vision models (TG-LMM \cite{zhao2024tg}). These methods are evaluated on segmentation accuracy; the calibration of their voxel-wise probabilities, and the effect of confusing similar prompts on it, have received little attention.
+
+%% =====================================================================
+\section{Method}
+\label{sec:method}
+\textbf{Model.} Each sample is a volume $x$, a prompt $t$ (``segment Right-Thalamus'') and a binary mask $y$; mirror prompts $(t,\bar{t})$ differ by one word. The model $g(x,t)$ predicts a foreground probability $p_j = \sigma(z_j)$ for every voxel $j \in \Omega$ (Fig.~\ref{fig:overview}). It processes the volume slice by slice: the $D$ slices are stacked into the batch dimension of a 2D UNet with a ResNet-34 encoder~\cite{he2016deep,ronneberger2015unet}, and all slices share the prompt's BioBERT~\cite{lee2020biobert} token embeddings $E_T \in \mathbb{R}^{L \times D_t}$ ($L=10$, $D_t=768$). A Text-Guided Cross-Attention module conditions the last encoder features $F_L$ (512 channels, stride 32) on the prompt,
+\begin{equation}
+F'_L = W_O\,\mathrm{softmax}\!\left(\frac{(W_Q F_L)(W_K E_T)^T}{\sqrt{P}}\right) W_V E_T, \qquad P = 128,
+\label{eq:tgca}
+\end{equation}
+and $F'_L$ replaces $F_L$ as the input of a skip-connection decoder whose $1\times 1$ head outputs the logits.
+
+\textbf{Loss.} We train with $\mathcal{L} = \mathcal{L}_{BCE} + \mathcal{L}_{Dice}$, where
+\begin{equation}
+\mathcal{L}_{Dice}(p, y) = 1 - \frac{2 \sum_{j} p_j y_j + \epsilon}{\sum_{j} p_j + \sum_{j} y_j + \epsilon}, \qquad \epsilon = 1,
+\label{eq:dice}
+\end{equation}
+over all voxels of a volume. Our initial implementation computed the Dice term on thresholded predictions $\mathbf{1}[p_j > 0.5]$, which have zero gradient, so it trained with BCE alone; all models reported here use the differentiable form of Eq.~\eqref{eq:dice}. The Dice \emph{score} used as a metric is computed on thresholded predictions.
+
+\begin{figure*}[!t]
+    \centering
+    \includegraphics[width = \linewidth, keepaspectratio=True]{images/overall diagram.pdf}
+    \caption{Text-guided volumetric segmentation model. Each slice is encoded by a 2D encoder, aligned with the prompt's text embedding via cross-attention, and decoded into a 2D mask; the masks are stacked into a 3D segmentation. The laterality-aware extension (Sec.~\ref{sec:method}) adds a laterality token and coordinate-aware cross-attention on the stride-16 and stride-8 skip features.}
+    % TODO: optionally add the laterality module to the diagram.
+    \label{fig:overview}
+\end{figure*}
+
+\textbf{Laterality-aware conditioning.} With the prompt entering only at stride 32 (Eq.~\eqref{eq:tgca}), our initial 4-region model never segmented the right thalamus (Dice 0): for the right-thalamus prompt it returned the left thalamus. Calibration cannot repair such an error, since temperature scaling leaves the mask unchanged. We identified two causes. First, BioBERT embeds mirror prompts almost identically: the cosine similarity of the token sequences is 0.988 for the thalami and 0.989 for the white matter, against about 0.60 between different structures. Second, our $160\times224$ slices give a $5\times7$ bottleneck, and the two thalami (centroids near pixels 67 and 90 of the 160-pixel left--right axis) fall into the same row of cells (pixels 64--95), so the bottleneck cannot place them on different sides, and the skip features that carry fine spatial detail never see the prompt. We therefore add (a) a learnable laterality token $e_s$, $s \in \{\text{none},\text{left},\text{right}\}$, selected by the laterality word of the prompt and appended to $E_T$ in every cross-attention block, $E_T^{+} = [E_T; e_s]$; and (b) residual cross-attention on the stride-16 and stride-8 encoder features $F_\ell$, where the thalami lie in different cells, with the normalised coordinates $G$ of each position concatenated to the queries~\cite{liu2018intriguing}:
+\begin{equation}
+F'_\ell = F_\ell + W_O^{\ell}\,\mathrm{softmax}\!\left(\frac{W_Q^{\ell}[F_\ell; G]\,(W_K^{\ell} E_T^{+})^T}{\sqrt{P}}\right) W_V^{\ell} E_T^{+}.
+\end{equation}
+$W_O^{\ell}$ is initialised to zero, so training starts from the bottleneck-only architecture. The module adds 0.50\,M parameters to the 3.48\,M trainable ones.
+
+\textbf{Calibration metrics.} Let $p_{(1)} = \max(p, 1-p)$ and $p_{(2)} = 1 - p_{(1)}$ be the sorted class probabilities of a voxel. With two classes, the smallest set reaching level $c$ is just the top class whenever $p_{(1)} \geq c$, so its coverage equals the accuracy regardless of calibration. We therefore use randomized prediction sets~\cite{romano2020classification}: if $p_{(1)} \geq c$ the set is the top class with probability $c/p_{(1)}$ and empty otherwise; if $p_{(1)} < c$ it contains both classes with probability $1-(1-c)/p_{(2)}$ and the top class otherwise. A calibrated model then covers the true label with probability exactly $c$, and the expected coverage of voxel $x$ is
+\begin{equation}
+\pi_c(x) = \begin{cases}
+c / p_{(1)}, & p_{(1)} \geq c,\ \text{top class correct},\\
+0, & p_{(1)} \geq c,\ \text{top class wrong},\\
+1, & p_{(1)} < c,\ \text{top class correct},\\
+1 - (1-c)/p_{(2)}, & p_{(1)} < c,\ \text{top class wrong}.
+\end{cases}
+\end{equation}
+Because background voxels are abundant and easy, we pool $\pi_c$ over the ground-truth structure voxels $\Omega_i^+$ of all test volumes, $\widehat{\mathrm{Cov}}(c) = \sum_i \sum_{x \in \Omega_i^+} \pi_c(i,x) / \sum_i |\Omega_i^+|$, at $c \in \{0.5, 0.8, 0.9, 0.95\}$. Coverage below $c$ indicates overconfidence. This structure-restricted coverage never penalises false positives and rewards uncertainty (a structure voxel with $p = 0.5$ is covered at every level), so we add two proper measures: the Brier score $\frac{1}{|\Omega|}\sum_x (p_x - y_x)^2$~\cite{brier1950verification}, and the top-label ECE~\cite{naeini2015obtaining,guo2017calibration} with $M = 10$ equal-width bins $B_1,\dots,B_M$ of $p_{(1)}$ on $[0.5, 1]$,
+\begin{equation}
+\mathrm{ECE} = \sum_{m=1}^{M} \frac{|B_m|}{|\Omega|}\,\bigl|\mathrm{conf}(B_m) - \mathrm{acc}(B_m)\bigr|,
+\label{eq:ece}
+\end{equation}
+where $\mathrm{conf}(B_m)$ is the mean $p_{(1)}$ and $\mathrm{acc}(B_m)$ the fraction of correct top classes in bin $m$; plotting $\mathrm{acc}$ against $\mathrm{conf}$ gives the reliability diagram. Both are pooled over all voxels and over a region of interest (ROI) $\Omega_t^+ \cup \{x: p_x > 0.5\} \cup \Omega_{\bar{t}}^+$, i.e.\ ground truth, prediction and mirror structure. Since the ROI is selected using labels, ROI-ECE is used only to compare methods.
+
+\textbf{Left--right confusion.} For prompt $t$ we report the cross-side Dice between its prediction and the mask of $\bar{t}$, the right- and wrong-side confidences $\mathrm{RSC}(t)$ and $\mathrm{WSC}(t) = \frac{1}{|\Omega_{\bar{t}}^{+}|}\sum_{x \in \Omega_{\bar{t}}^{+}} \sigma(g(x,t))$ (mean foreground probability on the prompted and on the mirror structure), and the ratio of predicted to ground-truth volume (pred/GT).
+
+\textbf{Uncertainty.} Voxels within a volume are correlated, so the volume is the unit of analysis: we draw Dirichlet$(1,\dots,1)$ weights over test volumes (Bayesian bootstrap~\cite{rubin1981bayesian}, 4000 draws) and report 95\% intervals. Differences between methods use the same weights for both (paired bootstrap, 2000 draws). Intervals reflect test-subject sampling, not training randomness.
+
+\textbf{Calibration methods.} \emph{Temperature scaling (TS)}~\cite{guo2017calibration} replaces $p_x$ by $\sigma(z_x/T)$, with $T$ minimising the voxel-wise negative log-likelihood on the validation set; $T>1$ indicates overconfidence, and the mask does not change. \emph{Per-structure TS (TS-ps)} fits one $T_t$ per prompt, which is free at inference since the prompt is known. \emph{Label smoothing (LS)}~\cite{szegedy2016rethinking} retrains with BCE targets $(1-\alpha)y + \alpha/2$, $\alpha = 0.1$. \emph{LS + TS} applies TS to the label-smoothed model.
+
+%% =====================================================================
+\section{Experimental Setup}
+\textbf{Data.} We use T1-weighted OASIS brain MRIs~\cite{marcus2007open} pre-processed to $160\times192\times224$ voxels ($1.25\,mm^3$; skull-stripped, intensity- and bias-corrected, affinely pre-aligned). % TODO: the preliminary report stated 414 subjects aged 60--90; the current data contain 322 subjects (225/32/65). Confirm the cohort description.
+The split is by subject: 225/32/65 subjects for training/validation/test. Each subject gives one sample per structure, so the 2-region model (left and right cerebral white matter, WM) has 450/64/130 samples and the 4-region model (adding left and right thalamus) 900/128/260. We use the 40 central slices (indices 80--119 of the 192-slice axis).
+
+\textbf{Training.} The ResNet-34 encoder (ImageNet weights~\cite{imagenet}) and BioBERT are frozen; the decoder, head and cross-attention modules (including the laterality module) are trained with Adam~\cite{kingma2015adam} (learning rate and weight decay $10^{-5}$), one volume (40 slices) per batch, seed 42, and early stopping with patience 3 on the validation loss. We train four models with Eq.~\eqref{eq:dice} and laterality-aware conditioning: a baseline and an LS model for each of the 4-region task (best epochs 20 and 20) and the 2-region task (41 and 24). Temperatures are fitted on the validation split; all results are on the test split.
+
+\textbf{Preliminary experiments.} SAMWISE~\cite{cuttano2025samwiseinfusingwisdomsam2}, trained on natural images, segmented no brain region without fine-tuning, and fine-tuning took about three days per epoch with unsatisfactory results. With fastText embeddings~\cite{bojanowski2017enrichingwordvectorssubword}, the four prompts were nearly identical and the model segmented one region covering all structures for every prompt; BioBERT separates different structures but not mirror pairs, which motivated the laterality module.
+
+%% =====================================================================
+\section{Results}
+All numbers use the subject-level test split (65 subjects) and the same evaluation code; they differ from our preliminary report, which used an earlier split and the initial model. Brackets give 95\% intervals.
+
+\subsection{Segmentation and left--right separation}
+Every structure is segmented (Table~\ref{tab:seg}): the mean Dice is 0.805 for the 4-region model and 0.947 for the 2-region model. Mirror structures are kept apart: the cross-side Dice of the thalami is 0.000, and each thalamus prompt assigns a mean probability of at most 0.0006 to the mirror thalamus. Figure~\ref{fig:qual} shows this on three test subjects: the two prompts select different thalami, and each prediction stays within its own outline. The remaining errors are in extent rather than side. The 4-region model over-segments the white matter (pred/GT 1.46 and 1.30) and under-segments the thalami (0.56 and 0.76); the left thalamus is the weakest structure (Dice 0.711, mean probability 0.56 on its own voxels). LS lowers the mean Dice (0.805 to 0.790; 0.947 to 0.938), mostly through the left WM of the 4-region model (0.809 to 0.740), whose prediction leaks into the right hemisphere (cross-side Dice 0.079).
+
+\begin{table}[t]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{llcccccc}
+\toprule
+\textbf{Model} & \textbf{Structure} & \textbf{Dice} & \textbf{Dice (LS)} & \textbf{Pred/GT} & \textbf{Cross-side Dice} & \textbf{RSC} & \textbf{WSC} \\
+\midrule
+\multirow{5}{*}{4-region} & Left WM        & 0.809 [0.803, 0.813] & 0.740 & 1.46 & 0.024 & 0.991 & 0.0310 \\
+                          & Left Thalamus  & 0.711 [0.695, 0.725] & 0.730 & 0.56 & 0.000 & 0.561 & 0.0005 \\
+                          & Right WM       & 0.847 [0.843, 0.851] & 0.859 & 1.30 & 0.008 & 0.970 & 0.0094 \\
+                          & Right Thalamus & 0.852 [0.843, 0.860] & 0.830 & 0.76 & 0.000 & 0.751 & 0.0006 \\
+                          & Mean           & 0.805 & 0.790 & & & & \\
+\midrule
+\multirow{3}{*}{2-region} & Left WM        & 0.948 [0.945, 0.951] & 0.934 & 1.01 & 0.004 & 0.946 & 0.0056 \\
+                          & Right WM       & 0.945 [0.942, 0.949] & 0.941 & 0.98 & 0.002 & 0.930 & 0.0019 \\
+                          & Mean           & 0.947 & 0.938 & & & & \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\caption{Segmentation of the uncalibrated baselines (Dice of the LS models for comparison). RSC/WSC: mean foreground probability of the prompt on its own structure / on the mirror structure. TS and TS-ps do not change these masks.}
+\label{tab:seg}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.62\linewidth]{images/qualitative_thalamus.pdf}
+\caption{Thalamus predictions of the 4-region model on the slice with the most thalamus voxels of three test subjects (crop around the thalami). Blue: predicted foreground probability (opacity $\propto p$); outlines: ground-truth left (orange) and right (aqua) thalamus, solid for the prompted structure and dashed for its mirror.}
+\label{fig:qual}
+\end{figure}
+
+\subsection{Benchmark of calibration methods}
+\textbf{The models are overconfident.} All fitted temperatures of the baselines exceed 1: 1.80 globally and 1.14--2.31 per structure for the 4-region model, and 1.28 for the 2-region model (Tables~\ref{tab:cal} and~\ref{tab:temps}), consistent with the known overconfidence of Dice-trained networks~\cite{mehrtash2020confidence}. TS lowers the validation NLL of the 4-region model by 29\% (0.0943 to 0.0673).
+
+\textbf{TS is the most effective method.} TS halves the all-voxel ECE (4-region: 0.0141 to 0.0076, difference $-0.0065$ [$-0.0072$, $-0.0059$]; 2-region: 0.0042 to 0.0021, $-0.0021$ [$-0.0026$, $-0.0018$]) and lowers the Brier score and ROI-ECE, without changing any mask (Table~\ref{tab:cal}).
+
+\begin{table}[t]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lcccccc|cccccc}
+\toprule
+ & \multicolumn{6}{c|}{\textbf{4-region model}} & \multicolumn{6}{c}{\textbf{2-region model}} \\
+\textbf{Method} & $\boldsymbol{T}$ & \textbf{ECE} & \textbf{Brier} & \textbf{ROI-ECE} & \textbf{ROI-Brier} & \textbf{Dice} & $\boldsymbol{T}$ & \textbf{ECE} & \textbf{Brier} & \textbf{ROI-ECE} & \textbf{ROI-Brier} & \textbf{Dice} \\
+\midrule
+Uncalibrated & 1          & 0.0141 & 0.0158 & 0.153 & 0.147 & 0.805 & 1          & 0.0042 & 0.0068 & 0.034 & 0.038 & 0.947 \\
+TS           & 1.80       & \textbf{0.0076} & 0.0145 & 0.135 & 0.130 & 0.805 & 1.28       & \textbf{0.0021} & \textbf{0.0066} & 0.029 & \textbf{0.036} & 0.947 \\
+TS-ps        & 1.14--2.31 & 0.0077 & \textbf{0.0142} & \textbf{0.126} & \textbf{0.125} & 0.805 & 1.27--1.28 & \textbf{0.0021} & \textbf{0.0066} & 0.029 & \textbf{0.036} & 0.947 \\
+LS           & 1          & 0.0142 & 0.0192 & 0.179 & 0.174 & 0.790 & 1          & 0.0090 & 0.0077 & \textbf{0.025} & 0.042 & 0.938 \\
+LS + TS      & 1.48       & 0.0083 & 0.0185 & 0.161 & 0.161 & 0.790 & 0.79       & 0.0026 & 0.0079 & 0.035 & 0.044 & 0.938 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\caption{Calibration benchmark (lower is better; Dice is the mean over structures). ECE and Brier over all voxels; ROI = ground truth $\cup$ prediction $\cup$ mirror structure. The low ROI-ECE of LS on the 2-region model comes with a worse ECE and ROI-Brier, i.e.\ underconfidence.}
+\label{tab:cal}
+\end{table}
+
+\begin{table}[t]
+\centering
+\begin{adjustbox}{max width=0.8\linewidth}
+\begin{tabular}{lccccccc}
+\toprule
+\textbf{Model} & \textbf{Global $\boldsymbol{T}$} & \textbf{L-WM} & \textbf{L-Th} & \textbf{R-WM} & \textbf{R-Th} & \textbf{NLL before} & \textbf{NLL after} \\
+\midrule
+4-region         & 1.799 & 2.311 & 1.275 & 1.938 & 1.141 & 0.0943 & 0.0673 \\
+4-region, LS     & 1.476 & 2.112 & 0.968 & 1.419 & 0.897 & 0.1082 & 0.0918 \\
+2-region         & 1.275 & 1.283 & --    & 1.268 & --    & 0.0276 & 0.0256 \\
+2-region, LS     & 0.790 & 0.813 & --    & 0.765 & --    & 0.0350 & 0.0316 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\caption{Fitted temperatures (global and per structure) and validation negative log-likelihood (NLL) before and after global TS. $T>1$: overconfident; $T<1$: underconfident. The baselines are overconfident on every structure.}
+\label{tab:temps}
+\end{table}
+
+\textbf{Where the miscalibration lies.} Figure~\ref{fig:reliability} shows all-voxel reliability diagrams. In the uncalibrated 4-region model 98.4\% of voxels fall into the top bin ($p_{(1)} \geq 0.95$), with mean confidence 0.9994 but accuracy 0.9886; this bin contributes 0.0106 of the 0.0141 ECE. TS lowers its confidence to 0.990 (accuracy 0.993) and its contribution to 0.0027, which accounts for most of the ECE reduction; in the 2-region model it lowers the top-bin contribution from 0.0021 to 0.0002. In the lower bins every method stays below the diagonal: in the 4-region model, voxels with confidence 0.5--0.9 are correct only 51--60\% of the time without calibration and at most about 80\% after it, so a single temperature steepens the curve but does not close the gap. On the 2-region model, LS has the lower-bin curve closest to the diagonal but is underconfident in the top bin (confidence 0.9905, accuracy 0.9982), which contributes 0.0074 of its 0.0090 ECE; this explains its low ROI-ECE together with its high ECE.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.85\linewidth]{images/reliability.pdf}
+\caption{All-voxel reliability diagrams (10 bins on $[0.5,1]$, pooled over test volumes; Eq.~\eqref{eq:ece}). Points below the dashed diagonal are overconfident. For every method, 95--98\% of voxels lie in the top bin, so the lower bins carry little weight in ECE.}
+\label{fig:reliability}
+\end{figure}
+
+\textbf{LS does not improve calibration.} On the 4-region model LS leaves ECE unchanged (+0.0001 [$-0.0000$, +0.0003]), worsens the Brier score (+0.0034 [+0.0033, +0.0036]) and stays overconfident ($T = 1.48$), since it softens only the BCE targets while the Dice term still favours confident outputs. On the 2-region model it overcorrects ($T = 0.79$, ECE 0.0090). LS + TS is worse than TS alone in both settings (ECE +0.0007 and +0.0005, Brier +0.0040 and +0.0013; all intervals exclude 0), and LS lowers the mean Dice.
+
+\subsection{Per-structure analysis}
+\textbf{Per-structure temperatures help when structures differ.} The per-structure temperatures of the 4-region model range from 1.14 (right thalamus) to 2.31 (left WM), so one global temperature over-softens the thalami: global TS raises their all-voxel ECE (left 0.0020 to 0.0100, right 0.0009 to 0.0106), whereas TS-ps lowers it to 0.0005 and 0.0004 (Table~\ref{tab:struct}). TS-ps gives the best Brier score and ROI-ECE of all methods (ROI-ECE $-0.0084$ [$-0.0085$, $-0.0083$] versus TS); its pooled all-voxel ECE is marginally higher (+0.0001) because the temperatures minimise likelihood rather than ECE. In the 2-region model both hemispheres need the same temperature, and TS-ps equals TS.
+
+\begin{table}[t]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lc|ccccc|ccccc}
+\toprule
+ & & \multicolumn{5}{c|}{\textbf{All-voxel ECE}} & \multicolumn{5}{c}{\textbf{ROI-ECE}} \\
+\textbf{Structure} & $\boldsymbol{T_t}$ & \textbf{Uncal.} & \textbf{TS} & \textbf{TS-ps} & \textbf{LS} & \textbf{LS + TS} & \textbf{Uncal.} & \textbf{TS} & \textbf{TS-ps} & \textbf{LS} & \textbf{LS + TS} \\
+\midrule
+Left WM        & 2.31 & 0.0318 & \textbf{0.0185} & 0.0189 & 0.0432 & 0.0268 & 0.175 & 0.157 & \textbf{0.141} & 0.239 & 0.221 \\
+Left Thalamus  & 1.27 & 0.0020 & 0.0100 & \textbf{0.0005} & 0.0009 & 0.0148 & 0.202 & 0.177 & 0.195 & 0.186 & \textbf{0.166} \\
+Right WM       & 1.94 & 0.0216 & \textbf{0.0082} & 0.0114 & 0.0145 & 0.0088 & 0.131 & 0.112 & 0.107 & 0.115 & \textbf{0.097} \\
+Right Thalamus & 1.14 & 0.0009 & 0.0106 & \textbf{0.0004} & 0.0015 & 0.0151 & 0.108 & \textbf{0.087} & 0.105 & 0.117 & 0.098 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\caption{Per-structure calibration of the 4-region model: per-structure temperature $T_t$, all-voxel ECE and ROI-ECE. Global TS ($T = 1.80$) over-softens the thalami, which per-structure temperatures avoid.}
+\label{tab:struct}
+\end{table}
+
+\textbf{Remaining miscalibration is on the thalamus.} The coverage of the 4-region WM is within 0.011 of nominal at every level for all methods, partly because the over-segmented WM places almost all ground-truth voxels in the confident foreground, which structure-restricted coverage does not penalise. The thalami stay far below nominal (Table~\ref{tab:cov}): at the 90\% level the left thalamus is covered at 0.547--0.603 and the right one at 0.696--0.746. TS and LS + TS raise thalamus coverage the most, but they do so by over-softening (all-voxel ECE 0.0100--0.0151), while TS-ps keeps ECE low and coverage close to uncalibrated. This reflects overconfident under-segmentation that a monotone rescaling can reduce but not remove. In the 2-region model all methods are up to 3 points below nominal, and LS comes closest.
+
+\begin{table}[t]
+\centering
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{l|ccc|ccc|ccc|ccc}
+\toprule
+ & \multicolumn{6}{c|}{\textbf{4-region model}} & \multicolumn{6}{c}{\textbf{2-region model}} \\
+ & \multicolumn{3}{c|}{\textbf{Left Thalamus}} & \multicolumn{3}{c|}{\textbf{Right Thalamus}} & \multicolumn{3}{c|}{\textbf{Left WM}} & \multicolumn{3}{c}{\textbf{Right WM}} \\
+\textbf{Method} & 80\% & 90\% & 95\% & 80\% & 90\% & 95\% & 80\% & 90\% & 95\% & 80\% & 90\% & 95\% \\
+\midrule
+Uncalibrated & 0.475 & 0.547 & 0.595 & 0.625 & 0.714 & 0.768 & 0.778 & 0.879 & 0.932 & 0.770 & 0.870 & 0.924 \\
+TS           & 0.497 & 0.586 & 0.656 & 0.646 & 0.746 & 0.814 & 0.784 & 0.885 & 0.938 & 0.776 & 0.877 & 0.931 \\
+TS-ps        & 0.483 & 0.560 & 0.614 & 0.629 & 0.720 & 0.776 & 0.784 & 0.885 & 0.938 & 0.776 & 0.877 & 0.931 \\
+LS           & 0.497 & 0.574 & 0.628 & 0.606 & 0.696 & 0.753 & 0.797 & 0.897 & 0.948 & 0.776 & 0.878 & 0.934 \\
+LS + TS      & 0.514 & 0.603 & 0.672 & 0.623 & 0.722 & 0.790 & 0.788 & 0.889 & 0.941 & 0.766 & 0.867 & 0.923 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\caption{Structure-restricted randomized coverage at nominal levels 80/90/95\% (a calibrated model reaches the nominal level; median width of the 95\% intervals: 0.007). The 4-region WM (not shown) is within 0.011 of nominal for all methods.}
+\label{tab:cov}
+\end{table}
+
+%% =====================================================================
+\section{Discussion}
+\textbf{Mislocalisation is not a calibration problem.} In our initial model the right-thalamus prompt returned the left thalamus. Calibration methods assume that the ranking of voxels is right and only the confidence is off; prompt confusion violates this assumption, and TS cannot change a mask. The error had to be fixed in the model, by giving the network a distinct laterality signal at a resolution where left and right are separable. Only then did benchmarking the calibration methods become meaningful.
+
+\textbf{Metric choice matters.} All-voxel ECE is dominated by the top bin, i.e.\ by confidently classified background, so the thalami contribute little to it (per-structure ECE 0.0009--0.0020 uncalibrated) although their coverage is far below nominal. Conversely, on the 2-region model LS has the best ROI-ECE and coverage yet the worst ECE, because it is underconfident on confident voxels, which structure-restricted coverage does not penalise. Coverage should therefore be reported together with a proper score and with ECE on both all voxels and a structure-focused region.
+
+\textbf{Post-hoc scaling is effective and cheap.} One or a few scalars fitted on 32 validation subjects halve the ECE without retraining or changing any prediction. Per-structure temperatures are preferable when structures differ in size and difficulty, and cost nothing at inference since the prompt names the structure. LS interacts with the rest of the loss: it left the 4-region model overconfident and overcorrected the 2-region one, so $\alpha$ would need tuning per setting, and it reduced accuracy.
+
+%% =====================================================================
+\section{Limitations}
+Each configuration was trained once (seed 42); our intervals capture test-subject sampling but not training variability, so differences between separately trained models (LS versus baseline) carry extra uncertainty. The validation Dice of the 4-region baseline fluctuated between epochs (0.46--0.80 after epoch 7), so the selected checkpoint depends on early stopping. We use 40 central slices rather than full volumes, two or four structures, and one dataset. The laterality word is parsed from the prompt, which works for our prompt vocabulary but not for free text, and we evaluate only one laterality-aware architecture. Structure-restricted coverage and ROI-ECE condition on labels and are comparative rather than absolute measures, and the over-segmented white matter inflates its coverage. A single temperature per structure cannot correct miscalibration that varies within a structure.
+
+%% =====================================================================
+\section{Conclusion}
+Text-prompted segmentation of mirror structures needs a laterality signal that the text encoder alone does not provide: with a laterality token and coordinate-aware conditioning of the skip features, our model segments all four structures (mean Dice 0.805, right thalamus 0.852) and keeps mirror structures apart. The resulting models are overconfident. Temperature scaling halves their calibration error at no cost to accuracy, per-structure temperatures avoid over-softening the thalami, and label smoothing does not help. The thalami remain undercovered, and the metrics disagree on which method is best unless proper scores, ECE and coverage are read together. Future work includes learning laterality from the text itself, spatially varying calibration~\cite{ding2021local}, conformal prediction sets, and multiple training seeds.
+
+\bibliographystyle{unsrt}
+\bibliography{references}
+
+\end{document}

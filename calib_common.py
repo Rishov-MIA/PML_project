@@ -11,11 +11,13 @@ from segmentation_models_pytorch import Unet
 from transformers import AutoModel, AutoTokenizer
 
 from data_loader import OASISDataset
+from laterality import LateralityConditioning, condition
 from test_with_bert_updated import VisualGuidedCrossAttention, reshape_tensor, run_decoder
 
 BERT_NAME = "dmis-lab/biobert-base-cased-v1.1"
 SEQ_LEN, TEXT_DIM, FEAT_DIM, PROJ_DIM = 10, 768, 512, 128
 LEVELS = [0.50, 0.80, 0.90, 0.95]
+ECE_BINS = 10
 
 
 def ckpt_dir(n, suffix=""):
@@ -62,25 +64,37 @@ def load_model(ckpt_path, dev):
     attn = VisualGuidedCrossAttention(FEAT_DIM, TEXT_DIM, PROJ_DIM).to(dev)
     ck = torch.load(ckpt_path, map_location=dev)
     model.load_state_dict(ck["model"]); attn.load_state_dict(ck["cross_attn"])
-    print(f"Loaded {ckpt_path} (epoch {ck.get('epoch', '?')})")
+    if "laterality" in ck:  # checkpoints trained with --laterality; carried on attn so callers stay unchanged
+        attn.laterality = LateralityConditioning(TEXT_DIM, PROJ_DIM).to(dev)
+        attn.laterality.load_state_dict(ck["laterality"])
+    print(f"Loaded {ckpt_path} (epoch {ck.get('epoch', '?')}{', with laterality' if 'laterality' in ck else ''})")
     return model.eval(), attn.eval()
 
 
-def load_temperature(path):
+def load_temperature(path, per_structure=False):
+    """Global T (float), or with per_structure=True a {prompt: T} dict (KeyError if the file has none)."""
     if not path:
         return 1.0
     with open(path) as f:
-        return float(json.load(f)["temperature"])
+        d = json.load(f)
+    if per_structure:
+        return {p: float(v["temperature"]) for p, v in d["per_structure"].items()}
+    return float(d["temperature"])
+
+
+def temperature_for(T, prompt):
+    """T is a float or a {prompt: T} dict from load_temperature."""
+    return float(T[prompt]) if isinstance(T, dict) else float(T)
 
 
 @torch.no_grad()
 def logits_for_prompts(model, attn, text_enc, imgs, prompts):
     """imgs: [D, 1, H, W] slices of one volume. Returns {prompt: flat float64 logits}."""
     feats = list(model.encoder(imgs))
+    lat = getattr(attn, "laterality", None)
     out = {}
     for p in prompts:
-        f = list(feats)
-        f[-1] = attn(feats[-1], text_enc(p).expand(feats[-1].shape[0], -1, -1))
+        f = condition(feats, text_enc(p), p, attn, lat)
         out[p] = model.segmentation_head(run_decoder(model, f)).double().flatten()
     return out
 
@@ -117,6 +131,33 @@ def expected_randomized_coverage(p, y, c):
                        torch.where(top_ok, torch.ones_like(ptop), 1 - (1 - c) / p2))
 
 
+def expected_set_size(p, c):
+    """Expected size of the randomized binary prediction set at level c (per voxel), matching
+    expected_randomized_coverage: top label kept with prob c/ptop if ptop >= c, else both labels with
+    the second one added with prob (c - ptop) / (1 - ptop)."""
+    ptop = torch.maximum(p, 1 - p)
+    p2 = (1 - ptop).clamp_min(1e-12)
+    return torch.where(ptop >= c, c / ptop, 1 + (c - ptop) / p2)
+
+
+def calibration_sums(p, y, keep, prefix):
+    """Sums over the voxels in `keep` for pooled Brier score, top-label ECE (ECE_BINS equal bins on [0.5, 1])
+    and expected prediction-set size; summed over volumes and divided by {prefix}_n they give pooled values."""
+    p, y = p[keep], y[keep].double()
+    ptop = torch.maximum(p, 1 - p)
+    correct = ((p > 0.5).double() == y).double()
+    rec = {f"{prefix}_n": int(keep.sum()), f"{prefix}_brier_sum": ((p - y) ** 2).sum().item()}
+    b = ((ptop - 0.5) * 2 * ECE_BINS).long().clamp(0, ECE_BINS - 1)
+    for i in range(ECE_BINS):
+        s = b == i
+        rec[f"{prefix}_bin{i}_n"] = int(s.sum())
+        rec[f"{prefix}_bin{i}_conf"] = ptop[s].sum().item()
+        rec[f"{prefix}_bin{i}_acc"] = correct[s].sum().item()
+    for c in LEVELS:
+        rec[f"{prefix}_size{int(c * 100)}_sum"] = expected_set_size(p, c).sum().item()
+    return rec
+
+
 def volume_record(sid, prompt, logits, masks, temperature=1.0):
     """All per-volume statistics for one (subject, prompt).
 
@@ -126,6 +167,7 @@ def volume_record(sid, prompt, logits, masks, temperature=1.0):
       conf_sum/vox     sum of p(prompt) over the prompted structure's GT voxels
       wrong_conf_sum   sum of p(prompt) over the mirror structure's GT voxels (wrong-side confidence)
       cov{c}_sum       sum of expected randomized coverage over the prompted structure's GT voxels
+      all_* / roi_*    calibration_sums over all voxels / over the ROI = GT | prediction | mirror GT
     """
     z = logits[prompt]
     p = torch.sigmoid(z / temperature)
@@ -133,12 +175,16 @@ def volume_record(sid, prompt, logits, masks, temperature=1.0):
     rec = {"subject": sid, "region": structure(prompt), "temperature": temperature, "vox": int(gt.sum()),
            "pred_vox": int(pred.sum()), "dice": dice(pred, gt), "conf_sum": p[gt].sum().item()}
     m = mirror(prompt)
+    roi = gt | pred
     if m in masks:
         mgt = masks[m]
+        roi = roi | mgt
         rec.update({"mirror": structure(m), "mirror_vox": int(mgt.sum()), "cross_dice": dice(pred, mgt),
                     "wrong_conf_sum": p[mgt].sum().item()})
     for c in LEVELS:
         rec[f"cov{int(c * 100)}_sum"] = expected_randomized_coverage(p, gt, c)[gt].sum().item()
+    rec.update(calibration_sums(p, gt, torch.ones_like(gt), "all"))
+    rec.update(calibration_sums(p, gt, roi, "roi"))
     return rec
 
 

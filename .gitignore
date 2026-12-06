@@ -5,3 +5,7 @@ __pycache__
 *.png
 *.zst
 *.zip
+*.csv
+*.txt
+*.log
+*.json
