@@ -6,8 +6,8 @@ with its own global T, from checkpoints/checkpoint_{n}_ls/temperature.json).
 
 For each method and structure (test split), with 95% Bayesian-bootstrap intervals over test volumes:
   segmentation table: dice, cross_dice, right_side_conf, wrong_side_conf (see left_right_confusion.py)
-  coverage table:     structure-restricted randomized prediction-set coverage at 50/80/90/95%
-                      (same estimator as mask_coverage.py, "gt_mask" / randomized)
+  coverage table:     structure-restricted randomized prediction-set coverage at 50/80/90/95%, per structure and
+                      pooled over structures ("ALL")
   calibration table:  Brier score and top-label ECE over all voxels and over the ROI (GT | prediction | mirror GT),
                       and the mean expected prediction-set size over the ROI at each level. Unlike the coverage
                       table these also penalise under-confidence (lower is better). ROI ECE is not 0 even for a perfectly
@@ -27,8 +27,13 @@ from left_right_confusion import summarize as summarize_confusion
 
 
 def coverage_table(d):
+    """Per structure, plus "ALL": all structures pooled, with each subject's volumes summed so the bootstrap
+    resamples subjects."""
+    cols = [f"cov{int(c * 100)}_sum" for c in LEVELS] + ["vox"]
+    groups = [((m, "ALL"), g.groupby("subject")[cols].sum()) for m, g in d.groupby("method", sort=False)]
+    groups += list(d.groupby(["method", "region"], sort=False))
     rows = []
-    for (method, region), g in d.groupby(["method", "region"], sort=False):
+    for (method, region), g in groups:
         for c in LEVELS:
             L = int(c * 100)
             cov, lo, hi = bayes_boot(g[f"cov{L}_sum"], g.vox)
